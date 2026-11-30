@@ -1,6 +1,6 @@
 """The reminder ledger: how the gate remembers what was already said.
 
-Two files under ``$FLEET_COMMS_HOME``:
+Two files under ``comms_home`` (a per-profile plugin setting; default ``$HERMES_HOME/fleet/comms``):
 
 * ``ledger.json``  — one record per *subject key* (current state: hash, tier, send_count,
   acked_at, parked_until, snooze_until).

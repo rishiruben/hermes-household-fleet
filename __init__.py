@@ -29,13 +29,15 @@ from __future__ import annotations
 
 from typing import Any
 
-__version__ = "0.1.0"
+__version__ = "0.1.1"
 
 
 def register(ctx: Any) -> None:
     """Plugin entry point — called by the Hermes plugin loader."""
+    from .config import bind_context
     from .prompt import register_prompt
     from .tools import register_tools
 
+    bind_context(ctx)
     register_tools(ctx)
     register_prompt(ctx)

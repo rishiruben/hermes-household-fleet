@@ -1,9 +1,15 @@
 """Configuration for the household-fleet gate.
 
-Everything is configurable and nothing is personal: the gate reads JSON from
-``$FLEET_COMMS_CONFIG`` (default ``$FLEET_COMMS_HOME/config.json``, itself defaulting to
-``$HERMES_HOME/fleet/comms``) and falls back to the documented defaults. No household names,
-chat ids or addresses are baked into this plugin.
+Everything is configurable and nothing is personal: the gate reads JSON from the
+``comms_config`` plugin setting (default ``<comms_home>/config.json``, where ``comms_home``
+defaults to ``$HERMES_HOME/fleet/comms``) and falls back to the documented defaults. No household
+names, chat ids or addresses are baked into this plugin.
+
+Path overrides are per profile. Inside Hermes they are plugin settings
+(``plugins.entries.household-fleet.settings.<key>``) read through ``ctx.get_config``, which re-reads
+the *active* profile's config on every call. One gateway process serves every profile, and its
+environment holds the launch profile's values, so the environment is never consulted there. The
+``FLEET_*`` environment variables apply only standalone (tests, CLI), when no plugin context exists.
 """
 
 from __future__ import annotations
@@ -30,19 +36,38 @@ def hermes_home() -> Path:
     return Path(get_hermes_home())
 
 
+# The plugin context, bound by ``register()``. Its ``get_config`` resolves the active profile per call,
+# so it does not matter which profile's load bound it last.
+_CTX: Optional[Any] = None
+
+
+def bind_context(ctx: Any) -> None:
+    """Called from ``register()`` so path overrides come from the active profile's plugin settings."""
+    global _CTX
+    _CTX = ctx
+
+
+def _override(setting: str, env_name: str) -> Optional[str]:
+    """A path override: the plugin setting inside Hermes, the environment only standalone."""
+    if _CTX is not None:
+        value = _CTX.get_config(setting)
+        return str(value) if value not in (None, "") else None
+    return os.environ.get(env_name) or None
+
+
 def comms_home() -> Path:
     """Directory holding ``ledger.json``, ``ledger.jsonl`` and the digest queue."""
-    raw = os.environ.get("FLEET_COMMS_HOME")
+    raw = _override("comms_home", "FLEET_COMMS_HOME")
     return Path(raw).expanduser() if raw else hermes_home() / "fleet" / "comms"
 
 
 def config_path() -> Path:
-    raw = os.environ.get("FLEET_COMMS_CONFIG")
+    raw = _override("comms_config", "FLEET_COMMS_CONFIG")
     return Path(raw).expanduser() if raw else comms_home() / "config.json"
 
 
 def tasks_file() -> Path:
-    raw = os.environ.get("FLEET_TASKS_FILE")
+    raw = _override("tasks_file", "FLEET_TASKS_FILE")
     return Path(raw).expanduser() if raw else hermes_home() / "tasks" / "tasks.json"
 
 

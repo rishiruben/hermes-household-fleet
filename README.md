@@ -101,25 +101,38 @@ caps, the digest caps, the nudge ladder and the auto-park threshold. Defaults:
 `22:00–07:00` local, 30-minute coalescing, 2 T2 per agent per day, 4 per fleet, ladder
 `48 h → 168 h`, auto-park after 3 unanswered nudges.
 
-Optional environment (`requires_env`, read through `agent.secret_scope.get_secret`):
+Path overrides are plugin settings too, kept **per profile** (`plugins.entries.household-fleet.settings`,
+read through `ctx.get_config` on every call, so each profile resolves its own):
+
+| Setting | Default |
+|---|---|
+| `comms_home` | `$HERMES_HOME/fleet/comms`: the ledger and gate config |
+| `comms_config` | `<comms_home>/config.json` |
+| `tasks_file` | `$HERMES_HOME/tasks/tasks.json`: the task registry to mirror |
+
+Inside Hermes these are never read from the process environment: one gateway serves every
+profile, and its environment belongs to the launch profile. The `FLEET_COMMS_HOME`,
+`FLEET_COMMS_CONFIG` and `FLEET_TASKS_FILE` environment variables apply only when the modules run
+standalone (tests, CLI).
+
+Credentials (`optional_env`, read through `agent.secret_scope.get_secret`):
 
 | Name | Used by |
 |---|---|
-| `FLEET_COMMS_HOME` | Directory holding the ledger and config (default `$HERMES_HOME/fleet/comms`). |
-| `FLEET_COMMS_CONFIG` | Path to a gate `config.json`. |
-| `FLEET_TASKS_FILE` | Task registry JSON to mirror (default `$HERMES_HOME/tasks/tasks.json`). |
 | `HASS_URL` | Home Assistant base URL (default `http://homeassistant.local:8123`). |
-| `HASS_TOKEN` | Home Assistant long-lived access token — **password** field. |
+| `HASS_TOKEN` | Home Assistant long-lived access token (**password** field). |
 
 ## Disclosure (catalog rule 13)
 
 What to know before installing:
 
-- **Network calls:** `fleet_tasks_push` makes outbound HTTPS requests to the Home
-  Assistant URL you configure. Nothing else in the plugin touches the network.
-- **Reads outside its own data:** it reads the task registry JSON at `FLEET_TASKS_FILE`
-  (default `$HERMES_HOME/tasks/tasks.json`) and writes ledger state under
-  `FLEET_COMMS_HOME`. It does not scan any other path.
+- **Network calls:** `fleet_tasks_push` makes outbound requests to the Home Assistant URL you
+  configure (`HASS_URL`; prefer `https://`). Redirects are never followed, so the token is only
+  ever sent to that host. Nothing else in the plugin touches the network.
+- **Data sent to Home Assistant:** task titles, statuses and due dates from the registry.
+- **Reads outside its own data:** it reads the task registry JSON at the `tasks_file` setting
+  (default `$HERMES_HOME/tasks/tasks.json`) and writes ledger state under `comms_home`. It does
+  not scan any other path.
 - **Credentials:** only `HASS_TOKEN` / `HASS_URL`, read through Hermes's secret scope.
   No `.env` files, no token files, no credential stores are read directly.
 - **Shell commands / background processes:** none. Stdlib `urllib` only.

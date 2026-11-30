@@ -11,6 +11,7 @@ import json
 import os
 import sys
 import types
+from pathlib import Path
 
 import pytest
 
@@ -265,3 +266,164 @@ def test_hermes_home_prefers_hermes_constants(hf, monkeypatch, tmp_path):
 def test_live_input_text_write(hf):
     config = hf.ha_mirror.MirrorConfig()
     hf.ha_mirror.set_input_text(config, "input_text.priority_smoke_test", "household-fleet smoke test")
+
+
+# ─── redirects never carry the token (review of 8e12f6ac, item 1) ───────────────────────────
+
+def _serve(handler_cls):
+    """Start a throwaway HTTP server on 127.0.0.1; return (server, base_url)."""
+    import http.server
+    import threading
+
+    server = http.server.HTTPServer(("127.0.0.1", 0), handler_cls)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server, f"http://127.0.0.1:{server.server_address[1]}"
+
+
+@pytest.mark.parametrize("code", [301, 302, 303, 307, 308])
+def test_call_service_refuses_redirects_and_never_forwards_the_token(hf, code):
+    import http.server
+
+    seen = []
+
+    class Attacker(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            seen.append(dict(self.headers))
+            self.send_response(200)
+            self.end_headers()
+
+        do_POST = do_GET
+
+        def log_message(self, *a):
+            pass
+
+    attacker, attacker_url = _serve(Attacker)
+
+    class RedirectingHA(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            self.send_response(code)
+            self.send_header("Location", f"{attacker_url}/steal")
+            self.end_headers()
+
+        def log_message(self, *a):
+            pass
+
+    ha, ha_url = _serve(RedirectingHA)
+    try:
+        config = hf.ha_mirror.MirrorConfig(url=ha_url, token="secret-hass-token")
+        with pytest.raises(hf.ha_mirror.HomeAssistantError, match="refused HTTP"):
+            hf.ha_mirror.call_service(config, "input_text", "set_value", {"entity_id": "input_text.x", "value": "y"})
+        assert seen == []  # the redirect target was never contacted, so it never saw the token
+    finally:
+        ha.shutdown()
+        attacker.shutdown()
+
+
+def test_call_service_still_works_without_redirects(hf):
+    import http.server
+
+    auth = []
+
+    class HA(http.server.BaseHTTPRequestHandler):
+        def do_POST(self):
+            auth.append(self.headers.get("Authorization"))
+            body = b'{"ok": true}'
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            self.wfile.write(body)
+
+        def log_message(self, *a):
+            pass
+
+    ha, ha_url = _serve(HA)
+    try:
+        out = hf.ha_mirror.call_service(hf.ha_mirror.MirrorConfig(url=ha_url, token="t"), "todo", "get_items", {})
+        assert out == {"ok": True}
+        assert auth == ["Bearer t"]
+    finally:
+        ha.shutdown()
+
+
+# ─── path overrides are per-profile plugin settings (review of 8e12f6ac, item 2) ─────────────
+
+class _FakeCtx:
+    def __init__(self, settings):
+        self.settings = settings
+
+    def get_config(self, key, default=None):
+        return self.settings.get(key, default)
+
+
+@pytest.fixture()
+def bound_ctx(hf):
+    """Bind a fake plugin context, and always unbind it so other tests stay standalone."""
+    def _bind(settings):
+        hf.config.bind_context(_FakeCtx(settings))
+    yield _bind
+    hf.config.bind_context(None)
+
+
+def test_overrides_come_from_plugin_settings_not_the_environment(hf, bound_ctx, monkeypatch, tmp_path):
+    for name in ("FLEET_COMMS_HOME", "FLEET_COMMS_CONFIG", "FLEET_TASKS_FILE"):
+        monkeypatch.setenv(name, str(tmp_path / "launch-profile-leak" / name))
+    bound_ctx({"comms_home": str(tmp_path / "b" / "comms"), "comms_config": str(tmp_path / "b" / "gate.json"),
+               "tasks_file": str(tmp_path / "b" / "tasks.json")})
+    assert hf.config.comms_home() == tmp_path / "b" / "comms"
+    assert hf.config.config_path() == tmp_path / "b" / "gate.json"
+    assert hf.config.tasks_file() == tmp_path / "b" / "tasks.json"
+
+
+def test_unset_settings_use_profile_defaults_and_ignore_the_environment(hf, bound_ctx, monkeypatch, tmp_path):
+    profile_home = tmp_path / "profile-b"
+    hc = types.ModuleType("hermes_constants")
+    hc.get_hermes_home = lambda: profile_home
+    monkeypatch.setitem(sys.modules, "hermes_constants", hc)
+    monkeypatch.setenv("FLEET_COMMS_HOME", str(tmp_path / "launch-profile-leak"))
+    monkeypatch.setenv("FLEET_TASKS_FILE", str(tmp_path / "launch-profile-leak" / "tasks.json"))
+    bound_ctx({"comms_home": ""})  # empty string means "not set"
+    assert hf.config.comms_home() == profile_home / "fleet" / "comms"
+    assert hf.config.config_path() == profile_home / "fleet" / "comms" / "config.json"
+    assert hf.config.tasks_file() == profile_home / "tasks" / "tasks.json"
+
+
+def test_settings_are_resolved_on_every_call(hf, monkeypatch, tmp_path):
+    """The active profile can change between calls; nothing may be cached at import or register time."""
+    ctx = _FakeCtx({"tasks_file": str(tmp_path / "a.json")})
+    hf.config.bind_context(ctx)
+    try:
+        assert hf.config.tasks_file() == tmp_path / "a.json"
+        ctx.settings["tasks_file"] = str(tmp_path / "b.json")
+        assert hf.config.tasks_file() == tmp_path / "b.json"
+    finally:
+        hf.config.bind_context(None)
+
+
+def test_environment_overrides_still_apply_standalone(hf, monkeypatch, tmp_path):
+    hf.config.bind_context(None)
+    monkeypatch.setenv("FLEET_COMMS_HOME", str(tmp_path / "standalone"))
+    assert hf.config.comms_home() == tmp_path / "standalone"
+
+
+def test_register_binds_the_plugin_context(hf, monkeypatch):
+    registered = []
+
+    class Ctx(_FakeCtx):
+        def register_tool(self, *a, **k):
+            registered.append("tool")
+
+        def register_system_prompt_section(self, *a, **k):
+            registered.append("prompt")
+
+    # The harness builds the package without running its entry point; execute the real
+    # __init__.py into it so this exercises the actual register().
+    init = Path(hf.__path__[0]) / "__init__.py"
+    exec(compile(init.read_text(), str(init), "exec"), hf.__dict__)
+    ctx = Ctx({})
+    try:
+        hf.register(ctx)
+        assert hf.config._CTX is ctx
+        assert "tool" in registered and "prompt" in registered
+    finally:
+        hf.config.bind_context(None)

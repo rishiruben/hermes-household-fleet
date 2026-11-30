@@ -31,14 +31,16 @@ ledger as arguments, so the whole policy is unit-testable offline.
 
 **Capabilities** (matches what `register()` actually does at the pinned SHA):
 five tools (`fleet_comms_decide`, `fleet_comms_send`, `fleet_comms_state`,
-`fleet_comms_status`, `fleet_tasks_push`), no hooks, no middleware, five optional env vars
-(`FLEET_COMMS_HOME`, `FLEET_COMMS_CONFIG`, `FLEET_TASKS_FILE`, `HASS_URL`, `HASS_TOKEN`).
+`fleet_comms_status`, `fleet_tasks_push`), no hooks, no middleware, two optional env vars
+(`HASS_URL`, `HASS_TOKEN`). Path overrides (`comms_home`, `comms_config`, `tasks_file`) are
+per-profile plugin settings, not environment variables.
 
 **Disclosure (rule 13).**
 
-- Network: `fleet_tasks_push` makes outbound HTTPS calls to the configured Home Assistant
-  URL. Nothing else in the plugin touches the network.
-- Reads outside its own data: the task-registry JSON at `FLEET_TASKS_FILE` (default
+- Network: `fleet_tasks_push` makes outbound calls to the configured Home Assistant URL, and
+  never follows redirects, so the token only goes to that host. Task titles, statuses and due
+  dates are sent to it. Nothing else in the plugin touches the network.
+- Reads outside its own data: the task-registry JSON at the `tasks_file` setting (default
   `$HERMES_HOME/tasks/tasks.json`).
 - Credentials: only `HASS_TOKEN` / `HASS_URL`, read via `agent.secret_scope.get_secret`.
   No `.env` files, token files or credential stores are read directly (rule 11).

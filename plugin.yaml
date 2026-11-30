@@ -1,7 +1,7 @@
 name: household-fleet
 label: Household Fleet
 kind: backend
-version: 0.1.0
+version: 0.1.1
 author: rishiruben
 license: MIT
 homepage: https://github.com/rishiruben/hermes-household-fleet
@@ -47,22 +47,20 @@ config_schema:
     type: int
   auto_park_after_nudges:
     type: int
+  # Path overrides, per profile (read on each call through ctx.get_config). Empty = default.
+  comms_home:
+    type: str
+    description: "Directory holding the gate ledger and config (default: $HERMES_HOME/fleet/comms)"
+  comms_config:
+    type: str
+    description: "Path to a gate config.json (default: <comms_home>/config.json)"
+  tasks_file:
+    type: str
+    description: "Task registry JSON to mirror (default: $HERMES_HOME/tasks/tasks.json)"
 
 requires_env: []
 
 optional_env:
-  - name: FLEET_COMMS_HOME
-    description: "Directory holding the gate ledger and config (default: $HERMES_HOME/fleet/comms)"
-    prompt: "Comms state directory"
-    password: false
-  - name: FLEET_COMMS_CONFIG
-    description: "Path to a gate config.json (default: $FLEET_COMMS_HOME/config.json)"
-    prompt: "Gate config path"
-    password: false
-  - name: FLEET_TASKS_FILE
-    description: "Task registry JSON to mirror (default: $HERMES_HOME/tasks/tasks.json)"
-    prompt: "Task registry path"
-    password: false
   - name: HASS_URL
     description: "Home Assistant base URL used by fleet_tasks_push (default: http://homeassistant.local:8123)"
     prompt: "Home Assistant URL"

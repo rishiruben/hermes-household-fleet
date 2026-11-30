@@ -10,9 +10,9 @@ A missing to-do entity (``local_todo`` not installed, or the list not created) i
 the entity is skipped and reported, and the text summary still lands. Stdlib only — no
 ``requests``, no ``curl`` subprocess.
 
-Credentials come from the environment (``HASS_URL``, ``HASS_TOKEN``), resolved through
-``agent.secret_scope.get_secret`` when running inside Hermes and falling back to ``os.environ``
-when running standalone (tests, CLI).
+Credentials (``HASS_URL``, ``HASS_TOKEN``) are read only through ``agent.secret_scope.get_secret``
+inside Hermes; ``os.environ`` is used only when Hermes is not importable (tests, CLI). Requests never
+follow redirects, so the token cannot be forwarded to a host other than ``HASS_URL``.
 """
 
 from __future__ import annotations
@@ -60,6 +60,22 @@ class HomeAssistantError(RuntimeError):
     """A Home Assistant call failed (transport, auth, or a rejected service call)."""
 
 
+class _RefuseRedirects(request.HTTPRedirectHandler):
+    """Never follow a redirect. urllib's default handler follows 301/302/303/307/308 to any host and
+    keeps the ``Authorization`` header, so over plain HTTP anyone on the path could redirect the
+    token elsewhere. Home Assistant's REST API never redirects, so refusing them all costs nothing."""
+
+    def redirect_request(self, req, fp, code, msg, headers, newurl):  # noqa: D401 - urllib hook
+        raise HomeAssistantError(
+            f"refused HTTP {code} redirect to {newurl!r}: Home Assistant API calls never follow "
+            "redirects, so the token is not sent anywhere but HASS_URL. Check HASS_URL."
+        )
+
+
+# Every Home Assistant request goes through this opener (not urllib's global urlopen).
+_OPENER = request.build_opener(_RefuseRedirects)
+
+
 def call_service(
     config: MirrorConfig,
     domain: str,
@@ -82,7 +98,7 @@ def call_service(
     req.add_header("Authorization", f"Bearer {config.token}")
     req.add_header("Content-Type", "application/json")
     try:
-        with request.urlopen(req, timeout=config.timeout) as resp:
+        with _OPENER.open(req, timeout=config.timeout) as resp:
             raw = resp.read().decode("utf-8") or "{}"
     except error.HTTPError as exc:
         detail = exc.read().decode("utf-8", "replace")[:200]
